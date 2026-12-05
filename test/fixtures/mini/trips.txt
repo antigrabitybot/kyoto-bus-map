@@ -1,0 +1,6 @@
+route_id,service_id,trip_id,trip_headsign,shape_id
+R9,WD,T1,四条堀川,SH9
+R9,WD,T2,四条堀川,SH9
+R50,WD,T3,四条烏丸,
+R9,WD,TLATE,四条堀川,SH9
+R9,HD,TH1,四条堀川,SH9

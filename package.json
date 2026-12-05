@@ -1,0 +1,25 @@
+{
+  "name": "kyoto-bus-map",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "dev": "wrangler dev",
+    "fetch": "node scripts/fetch-gtfs.mjs data/gtfs.zip",
+    "update:local": "node scripts/update.mjs --zip data/gtfs.zip --local",
+    "update:remote": "node scripts/update.mjs --zip data/gtfs.zip --remote",
+    "deploy": "wrangler deploy"
+  },
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "devDependencies": {
+    "fflate": "^0.8.3",
+    "leaflet": "^1.9.4",
+    "wrangler": "^4.171.0"
+  },
+  "private": true,
+  "allowScripts": {
+    "workerd@1.20261201.1": true
+  }
+}
