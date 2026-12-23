@@ -25,15 +25,15 @@ export function makeKvEntries(files, { version, dates, includeStatic }) {
       const set = new Set();
       for (const pi of x.patterns) {
         const p = st.patterns[pi];
-        const i = p.stops.findIndex((si) => st.stops[si][4] === gi);
-        if (i >= 0 && i < p.stops.length - 1 && p.route != null) set.add(st.routes[p.route][0]);
+        const last = p.stops.length - 1;
+        if (p.stops.some((si, i) => i < last && st.stops[si][4] === gi && !p.noBoard.includes(i))) set.add(st.routes[p.route][0]);
       }
       return [...set].sort((a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9));
     };
     entries.push({ key: keys.stops(version), value: JSON.stringify({ stops: st.stops, groups: st.groups.map((x, gi) => [x.name, x.stops, x.patterns, groupRoutes(x, gi)]) }) });
     entries.push({ key: keys.routes(version), value: JSON.stringify({ routes: st.routes, headsigns: st.headsigns, names: st.routeNames }) });
     const shards = Array.from({ length: PATTERN_SHARDS }, () => ({}));
-    st.patterns.forEach((p, i) => { shards[patternShard(i)][i] = { pts: p.pts, stops: p.stops, cut: p.cut, offs: p.offs, route: p.route, hs: p.headsign }; });
+    st.patterns.forEach((p, i) => { shards[patternShard(i)][i] = { pts: p.pts, stops: p.stops, cut: p.cut, offs: p.offs, route: p.route, hs: p.hsAt, nb: p.noBoard, nd: p.noAlight }; });
     shards.forEach((s, i) => entries.push({ key: keys.patterns(version, i), value: JSON.stringify(s) }));
   }
 

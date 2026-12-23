@@ -1,7 +1,8 @@
 // 位置計算（時刻表からの推定）。
 // GTFS-RT が公開されたら、同じ形の結果を返す別モジュールに差し替える。
 // 入力の trip は KV の v: キーの 1 要素：
-//   [ref, routeIdx, headsignIdx, patternIdx, arr[], dep[] | 0, track[t, latE5, lonE5, ...]]
+//   [ref, routeIdx, headsign, patternIdx, arr[], dep[] | 0, track[t, latE5, lonE5, ...]]
+// headsign は行き先番号 1 つ、または途中で変わる便の [位置, 番号, 位置, 番号, ...]。
 // 時刻はすべて実日付 0 時からの秒。
 
 export const SOURCE = 'schedule'; // GTFS-RT に切り替えたら 'realtime'
@@ -26,6 +27,16 @@ export function tripProgress(trip, now) {
   if (i > 0 && now <= dep[i - 1]) return { nextPos: i - 1, atStop: true };
   if (i >= n) return { nextPos: n - 1, atStop: true };
   return { nextPos: i, atStop: false };
+}
+
+// いま車両に出ている行き先。停留所 i の表示は i を出てから次の停留所に着くまで続く
+export function headsignNow(trip, prog) {
+  const h = trip[2];
+  if (!Array.isArray(h)) return h;
+  const pos = prog.atStop ? prog.nextPos : prog.nextPos - 1;
+  let cur = h[1];
+  for (let k = 0; k < h.length && h[k] <= pos; k += 2) cur = h[k + 1];
+  return cur;
 }
 
 // 軌跡から現在の緯度経度（度）と進行方向（度、北=0 時計回り）
@@ -69,7 +80,7 @@ export function estimateVehicles(trips, now) {
     out.push({
       ref: trip[0],
       route: trip[1],
-      headsign: trip[2],
+      headsign: headsignNow(trip, prog),
       pattern: trip[3],
       lat: pos[0],
       lon: pos[1],

@@ -1,6 +1,6 @@
 // 前処理と Worker で共有する、KV のキー設計と定数。
 // KV に置くデータの形を変えたら上げる（版に含まれるので、GTFS が同じでも書き直される）
-export const DATA_FORMAT = 4;
+export const DATA_FORMAT = 5;
 export const BUCKET_SEC = 600; // 10 分刻み
 export const BUCKETS_PER_DAY = 86400 / BUCKET_SEC;
 export const ARRIVAL_SHARDS = 4; // 到着予想の 1 時間分を停留所グループで分ける数

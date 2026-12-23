@@ -4,7 +4,7 @@
 //  - 時刻は常にサーバーの現在時刻。任意の時刻を指定する手段は開発時だけ
 //  - 返すのは「いま走っている車両」「1停留所の60分先まで」「1パターンのルート線」など必要な分だけ
 //  - 件数に上限を設ける。全件を返すエンドポイントは作らない
-import { estimateVehicles, tripProgress, SOURCE } from './position.js';
+import { estimateVehicles, tripProgress, headsignNow, SOURCE } from './position.js';
 import { keys, BUCKET_SEC, groupShard, patternShard } from './layout.js';
 
 const LIMITS = {
@@ -12,13 +12,15 @@ const LIMITS = {
   stopsInView: 300,
   maxViewDeg: 0.06, // これより広い範囲の停留所は返さない（拡大してもらう）
   search: 20,
-  arrivals: 40,
+  arrivals: 200,
+  arrivalsPerDest: 3, // 系統＋行き先ごと。先頭から何件で切ると、混むバス停で本数の少ない系統が落ちる
+  departures: 40,
   arrivalWindowSec: 60 * 60,
   nextStops: 40,
   routeNames: 400,
   routesPerRequest: 8,
   patternsPerRoute: 6,
-  patternsPerStop: 40,
+  patternsPerStop: 200, // 京都駅前で 145 前後ある
   nearby: 5,
   segmentStops: 200,
   nearbyMeters: 800,
@@ -146,7 +148,7 @@ async function vehicleDetail(env, url, ref) {
   return {
     ref,
     route: r[0], routeLong: r[1], color: r[2], textColor: r[3],
-    headsign: rt.headsigns[trip[2]],
+    headsign: rt.headsigns[headsignNow(trip, prog)],
     pattern: trip[3],
     atStop: prog.atStop,
     next,
@@ -258,8 +260,14 @@ async function arrivals(env, url, gi) {
   const [st, rt] = await Promise.all([stopsTable(env, m.version), routesTable(env, m.version)]);
   const group = st.groups[gi];
   if (!group) throw new HttpError(404, '停留所が見つかりません');
-  const list = await upcomingAt(env, m, now, gi);
-  return { name: group[0], time: hhmm(now.sec), arrivals: list.slice(0, LIMITS.arrivals).map((e) => arrivalRow(e, now, rt, st)) };
+  const count = new Map();
+  const list = (await upcomingAt(env, m, now, gi)).filter((e) => {
+    const k = `${rt.routes[e.ri][0]}|${e.hi}`;
+    const n = (count.get(k) || 0) + 1;
+    count.set(k, n);
+    return n <= LIMITS.arrivalsPerDest;
+  });
+  return { name: group[0], pos: groupPos(st, gi), time: hhmm(now.sec), arrivals: list.slice(0, LIMITS.arrivals).map((e) => arrivalRow(e, now, rt, st)) };
 }
 
 // パターンをまとめて読む（シャード単位、isolate 内で覚える）
@@ -279,6 +287,13 @@ function groupPos(st, gi) {
   let lon = 0;
   for (const si of members) { lat += st.stops[si][2]; lon += st.stops[si][3]; }
   return [+(lat / members.length / E5).toFixed(5), +(lon / members.length / E5).toFixed(5)];
+}
+
+// パターンの中で、バス停グループ gi から乗れる位置（終点・降車専用は除く）
+function boardable(p, st, gi) {
+  const out = [];
+  for (let i = 0; i + 1 < p.stops.length; i++) if (st.stops[p.stops[i]][4] === gi && !p.nb?.includes(i)) out.push(i);
+  return out;
 }
 
 // パターンの i 番目〜j 番目の停留所の区間の線
@@ -370,14 +385,18 @@ async function groupLines(env, gi) {
     const p = pats.get(pi);
     if (!p) continue;
     const r = rt.routes[p.route];
-    const i = p.stops.findIndex((si) => st.stops[si][4] === gi);
-    if (i < 0 || i === p.stops.length - 1) continue; // 終点として着くだけのパターンは除く
-    lines.push({ color: r[2], line: segment(p, st, i, p.stops.length - 1) });
-    addSegmentStops(segStops, p, st, i, p.stops.length - 1);
+    // 折り返し系統は同じバス停を往路と復路で 2 回通る。乗れる位置をすべて見る（終点・降車専用は除く）
+    const at = boardable(p, st, gi);
+    if (!at.length) continue;
+    lines.push({ color: r[2], line: segment(p, st, at[0], p.stops.length - 1) });
+    addSegmentStops(segStops, p, st, at[0], p.stops.length - 1);
     names.set(r[0], [r[0], r[2], r[3]]);
-    const headsign = p.hs != null ? rt.headsigns[p.hs] : st.stops[p.stops[p.stops.length - 1]][1];
-    const k = `${r[0]}|${headsign}`;
-    if (!dests.has(k)) dests.set(k, { route: r[0], color: r[2], textColor: r[3], headsign, via: viaNames(p, st, i) });
+    for (const i of at) {
+      const headsign = rt.headsigns[p.hs[i]];
+      const k = `${r[0]}|${headsign}`;
+      // 「四条河原町・京都駅」のように行き先表示に経由地が入っていれば、経由地は添えない
+      if (!dests.has(k)) dests.set(k, { route: r[0], color: r[2], textColor: r[3], headsign, via: headsign.includes('・') ? [] : viaNames(p, st, i) });
+    }
   }
   const byOrder = (a, b) => (order.get(a.route) ?? 1e9) - (order.get(b.route) ?? 1e9) || a.headsign.localeCompare(b.headsign, 'ja');
   return {
@@ -404,18 +423,23 @@ async function plan(env, url) {
   const toSet = new Set(gt[2] || []);
   const cand = (gf[2] || []).filter((pi) => toSet.has(pi)).slice(0, LIMITS.patternsPerStop);
   const pats = await loadPatterns(env, m.version, cand);
-  // パターンごとに、出発の位置 → 目的の位置（出発より後で最初に現れる位置）
-  const legs = new Map();
+  // パターンごとに、出発の位置 → 目的の位置。同じバス停を 2 回通る系統では、
+  // 遠回りになる方（次に目的へ着く前に、もう一度出発のバス停を通る）を除く
+  const legs = new Map(); // `${パターン}|${出発の位置}` → 区間
   for (const pi of cand) {
     const p = pats.get(pi);
     if (!p) continue;
     const g = p.stops.map((si) => st.stops[si][4]);
-    for (let i = 0; i < g.length; i++) {
-      if (g[i] !== from) continue;
-      const j = g.indexOf(to, i + 1);
-      if (j > i) { legs.set(pi, { p, i, j }); break; }
-    }
+    const at = boardable(p, st, from);
+    at.forEach((i, k) => {
+      const j = g.findIndex((x, n) => n > i && x === to && !p.nd?.includes(n)); // 乗車専用の停留所では降りられない
+      if (j > i && !(at[k + 1] < j)) legs.set(`${pi}|${i}`, { p, i, j });
+    });
   }
+  // ぐるりと回ってから着く系統（最短の 2 倍かつ 20 分以上余計にかかる）は候補から外す
+  const ride = ({ p, i, j }) => p.offs[j] - p.offs[i];
+  const best = Math.min(...[...legs.values()].map(ride));
+  for (const [k, leg] of legs) if (ride(leg) > best * 2 && ride(leg) > best + 1200) legs.delete(k);
   const lines = [];
   const names = new Map();
   const segStops = new Map();
@@ -428,8 +452,8 @@ async function plan(env, url) {
   const departures = [];
   if (legs.size) {
     for (const e of await upcomingAt(env, m, now, from)) {
-      const leg = legs.get(e.pi);
-      if (!leg || e.pos !== leg.i) continue;
+      const leg = legs.get(`${e.pi}|${e.pos}`);
+      if (!leg) continue;
       const exact = e.trip ? e.trip[4][leg.j] : null;
       const arrive = exact ?? e.t + (leg.p.offs[leg.j] - leg.p.offs[leg.i]);
       departures.push({
@@ -439,7 +463,7 @@ async function plan(env, url) {
         rideMin: Math.round((arrive - e.t) / 60),
         stops: leg.j - leg.i,
       });
-      if (departures.length >= LIMITS.arrivals) break;
+      if (departures.length >= LIMITS.departures) break;
     }
   }
   return { from: gf[0], to: gt[0], fromPos: groupPos(st, from), toPos: groupPos(st, to), time: hhmm(now.sec), routes: [...names.values()], lines: dedupeLines(lines), stops: [...segStops.values()], departures };

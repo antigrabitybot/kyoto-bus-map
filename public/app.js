@@ -119,6 +119,10 @@
     return showAll;
   }
 
+  const markFar = () => map.getContainer().classList.toggle('far', map.getZoom() < 13);
+  map.on('zoomend', markFar);
+  markFar();
+
   // ---- バス ----
   function busIcon(v) {
     const [, , , route, color, textColor, , bearing] = v;
@@ -239,7 +243,7 @@
         if (lines) {
           pinPos.set(f.g, lines.pos);
           stopDestsCache.set(f.g, lines.dests);
-          drawFocusLines(lines.lines, fit, [{ g: f.g, name: arr.name, cls: '' }], busPoints(), lines.stops);
+          drawFocusLines(lines.lines, fit, [{ g: f.g, name: arr.name, cls: '' }], busPoints(6), lines.stops, true);
         }
         if (sheetKind !== 'vehicle') renderStopSheet(f, arr);
       } else if (f.kind === 'plan') {
@@ -262,12 +266,14 @@
   }
 
   // 地図に出すバスの位置（画面を合わせるときに含める）
-  function busPoints() {
-    const refs = visibleRefs();
+  // soon を渡すと、早く来る方から soon 台だけ（路線の端まで入れると引きすぎて読めない）
+  function busPoints(soon = 0) {
+    let refs = visibleRefs();
+    if (soon && refs) refs = new Set([...refs].slice(0, soon));
     return vehicles.filter((v) => isVisible(v, refs)).map((v) => [v[1], v[2]]);
   }
 
-  function drawFocusLines(lines, fit, pins, extra = [], segStops = []) {
+  function drawFocusLines(lines, fit, pins, extra = [], segStops = [], nearOnly = false) {
     lineLayer.clearLayers();
     pinLayer.clearLayers();
     const group = [];
@@ -275,7 +281,7 @@
       group.push(L.polyline(l.line, { color: '#fff', weight: 9, opacity: 0.9, interactive: false }).addTo(lineLayer));
       L.polyline(l.line, { color: `#${l.color}`, weight: 5, opacity: 0.9, interactive: false }).addTo(lineLayer);
     }
-    // 強調した路線上のバス停は、縮尺に関係なく印を出す（タップで選べる）
+    // 強調した路線上のバス停の印（タップで選べる）。引いた地図では隠す
     const pinned = new Set(pins.map((p) => p.g));
     for (const [g, lat, lon, name] of segStops) {
       if (pinned.has(g)) continue;
@@ -294,13 +300,14 @@
       group.push(L.circleMarker(ll, { radius: 7, color: '#0b6e4f', weight: 3, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(pinLayer));
     }
     if (fit && group.length) {
-      const b = L.featureGroup(group).getBounds();
+      // バス停を選んだときは、そのバス停ともうすぐ来るバスに合わせる。経路は区間全体に合わせる
+      const b = nearOnly ? L.latLngBounds(pins.map((p) => pinPos.get(p.g)).filter(Boolean)) : L.featureGroup(group).getBounds();
       for (const p of extra) b.extend(p);
       if (b.isValid()) map.fitBounds(b, { paddingTopLeft: [30, 130], paddingBottomRight: [30, sheetPad()], maxZoom: 16 });
     }
   }
   // 下のパネルに隠れない余白（スマホ幅のときだけ）
-  const sheetPad = () => (window.innerWidth < 760 ? Math.round(window.innerHeight * 0.45) : 40);
+  const sheetPad = () => (window.innerWidth < 760 ? Math.round(window.innerHeight * 0.58) : 40);
 
   // ---- 系統の線（焦点が無いとき） ----
   async function drawRouteLines(fit = false) {
@@ -376,7 +383,7 @@
         onclick: () => first?.ref && focusVehicle(first.ref),
       },
       el('span', { class: 'dest-main' },
-        el('span', { class: 'dest-head' }, badge(dst.route, dst.color, dst.textColor), el('span', { class: 'dest-name' }, `${dst.headsign} 行き`)),
+        el('span', { class: 'dest-head' }, badge(dst.route, dst.color, dst.textColor), el('span', { class: 'dest-name' }, dst.headsign, el('span', { class: 'nowrap' }, ' 行き'))),
         !compact && dst.via?.length ? el('span', { class: 'note' }, `${dst.via.join('・')} 経由`) : null,
         first ? el('span', { class: 'note' }, `${first.time}・${firstNote(first)}${first.platform ? `・のりば ${first.platform}` : ''}`) : null,
         !compact && later.length ? el('span', { class: 'note' }, `次は ${later.join('、')}`) : null),
@@ -406,7 +413,7 @@
       el('p', { class: 'sub' }, `${d.time} 時点・時刻表からの推定。地図にはこのバス停へ向かっているバスだけを出しています。`),
       rows.length ? el('ul', { class: 'dests' }, rows.map((r) => destRow(r))) : el('p', {}, '60分以内に来るバスはありません。'),
       d.arrivals.length ? el('details', { class: 'more' },
-        el('summary', {}, '到着順の一覧'),
+        el('summary', {}, '到着順の一覧（系統と行き先ごとに次の3本）'),
         el('table', {}, el('tbody', {}, arrivalRows(d.arrivals)))) : null,
     ]);
   }

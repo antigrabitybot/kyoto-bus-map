@@ -26,6 +26,24 @@ export function loadGtfs(files) {
   };
 }
 
+// 系統名：「市バス２０５」→「205」。番号の無い臨時便は「臨時」
+export function routeLabel(name) {
+  const s = String(name).normalize('NFKC').trim();
+  return s.replace(/^市バス\s*/, '') || '臨時';
+}
+
+// 乗り場の表示：platform_code が無ければ stop_desc の「停留所名(北行)」から「北行」を取り出す
+function platformLabel(s, name) {
+  if (s.platform_code) return s.platform_code;
+  const d = (s.stop_desc || '').trim();
+  if (!d || d === name) return '';
+  const rest = d.startsWith(name) ? d.slice(name.length).trim() : d;
+  let out = rest.replace(/^[(（]+/, '');
+  const count = (re) => (out.match(re) || []).length;
+  while (/[)）]$/.test(out) && count(/[)）]/g) > count(/[(（]/g)) out = out.slice(0, -1);
+  return out;
+}
+
 export function buildStatic(g) {
   // 停留所（標柱）。乗り場は stop_type 等を見ず、location_type 0/空 のみを対象にする
   const stopIndex = new Map();
@@ -50,7 +68,7 @@ export function buildStatic(g) {
     const idx = stops.length;
     stopIndex.set(s.stop_id, idx);
     groups[gi].stops.push(idx);
-    const label = s.platform_code || s.stop_desc || '';
+    const label = platformLabel(s, name);
     stops.push([s.stop_id, name, Math.round(lat * E5), Math.round(lon * E5), gi, label]);
   }
   // 同名でも 1.5km 以上離れた標柱は別グループにする（同名の別停留所対策）
@@ -61,7 +79,7 @@ export function buildStatic(g) {
   for (const r of g.routes) {
     routeIndex.set(r.route_id, routes.length);
     routes.push([
-      r.route_short_name || r.route_long_name || r.route_id,
+      routeLabel(r.route_short_name || r.route_long_name || r.route_id),
       r.route_long_name || '',
       normColor(r.route_color, '1a73e8'),
       normColor(r.route_text_color, 'ffffff'),
@@ -97,7 +115,7 @@ export function buildStatic(g) {
 
   const patternIndex = new Map();
   const patterns = []; // { stops:[stopIdx], line:[[x,y]], cum, along, pts:[[latE5,lonE5]], keepIdx }
-  const trips = []; // { service, route, headsign, pattern, arr:[], dep:[] }
+  const trips = []; // { service, route, pattern, arr:[], dep:[] }
 
   for (const t of g.trips) {
     const sts = stByTrip.get(t.trip_id);
@@ -118,23 +136,32 @@ export function buildStatic(g) {
     }
     if (!ok) continue;
     const shapeId = t.shape_id && shapePts.has(t.shape_id) ? t.shape_id : '';
-    const pkey = `${shapeId}|${stopIdxs.join(',')}`;
+    // 行き先表示は走る途中で変わる（折り返し系統では復路で逆方向になる）ので、停留所ごとに持つ
+    const lastStopName = stops[stopIdxs[stopIdxs.length - 1]][1];
+    let cur = t.trip_headsign || '';
+    const hsAt = sts.map((s) => hs((cur = s.stop_headsign || cur) || lastStopName));
+    const noBoard = []; // 降車専用の位置
+    sts.forEach((s, i) => { if (s.pickup_type === '1') noBoard.push(i); });
+    const noAlight = []; // 乗車専用の位置
+    sts.forEach((s, i) => { if (s.drop_off_type === '1') noAlight.push(i); });
+    const route = routeIndex.get(t.route_id) ?? 0;
+    const pkey = `${route}|${shapeId}|${stopIdxs.join(',')}|${hsAt.join(',')}|${noBoard.join(',')}|${noAlight.join(',')}`;
     let pi = patternIndex.get(pkey);
     if (pi == null) {
       pi = patterns.length;
       patternIndex.set(pkey, pi);
-      patterns.push(makePattern(stopIdxs, shapeId ? shapePts.get(shapeId) : null, stops, proj));
+      patterns.push({
+        ...makePattern(stopIdxs, shapeId ? shapePts.get(shapeId) : null, stops, proj),
+        route, hsAt, noBoard, noAlight, hsRuns: headsignRuns(hsAt),
+      });
     }
     const pat = patterns[pi];
     fillMissingTimes(arr, dep, pat.along);
     if (arr.some((x) => x == null)) continue;
 
-    const lastStopName = stops[stopIdxs[stopIdxs.length - 1]][1];
-    const headsignName = t.trip_headsign || sts[0].stop_headsign || lastStopName;
     trips.push({
       service: t.service_id,
-      route: routeIndex.get(t.route_id) ?? 0,
-      headsign: hs(headsignName),
+      route,
       pattern: pi,
       arr,
       dep,
@@ -152,27 +179,17 @@ export function buildStatic(g) {
 }
 
 // 経路検索・絞り込み用の索引
-//  - パターンごと：便の数、代表の系統、始発からの所要秒（中央値＝目安）
+//  - パターンごと：便の数、始発からの所要秒（中央値＝目安）
 //  - バス停グループごと：通るパターン
 //  - 系統番号ごと：パターン（便の多い順）
 function indexPatterns(stops, groups, routes, patterns, trips) {
   const offsets = patterns.map(() => []);
-  const hsCount = patterns.map(() => new Map());
-  for (const p of patterns) { p.trips = 0; p.route = null; }
+  for (const p of patterns) p.trips = 0;
   for (const t of trips) {
     const p = patterns[t.pattern];
     p.trips++;
-    if (p.route == null) p.route = t.route;
     offsets[t.pattern].push(t.arr.map((x) => x - t.dep[0]));
-    const c = hsCount[t.pattern];
-    c.set(t.headsign, (c.get(t.headsign) || 0) + 1);
   }
-  // パターンの代表の行き先（いちばん多い行き先表示）
-  patterns.forEach((p, pi) => {
-    let best = null;
-    for (const [h, n] of hsCount[pi]) if (best == null || n > best[1]) best = [h, n];
-    p.headsign = best ? best[0] : null;
-  });
   patterns.forEach((p, pi) => {
     const list = offsets[pi];
     p.offs = p.stops.map((_, i) => (list.length ? median(list.map((o) => o[i])) : 0));
@@ -208,6 +225,13 @@ function indexPatterns(stops, groups, routes, patterns, trips) {
     routeNames.push([e.name, e.color, e.textColor, e.patterns.map(([pi]) => pi)]);
   }
   return routeNames;
+}
+
+// 停留所ごとの行き先を [位置, 行き先, 位置, 行き先, ...] に縮める。変わらなければ番号 1 つ
+function headsignRuns(hsAt) {
+  const runs = [];
+  hsAt.forEach((h, i) => { if (!i || h !== hsAt[i - 1]) runs.push(i, h); });
+  return runs.length === 2 ? runs[1] : runs;
 }
 
 function median(a) {
@@ -359,7 +383,8 @@ export function buildDay(st, date, calendar, calendarDates) {
       const end = trip.arr[trip.arr.length - 1] - offset;
       if (end < 0 || start >= 86400) continue;
       const ref = `${date.slice(4)}${offset ? 'p' : 't'}${tripNo++}`;
-      const track = tripTrack(trip, st.patterns[trip.pattern], offset);
+      const pat = st.patterns[trip.pattern];
+      const track = tripTrack(trip, pat, offset);
       const arr = trip.arr.map((x) => x - offset);
       const dep = trip.dep.map((x) => x - offset);
       const sameDep = dep.every((x, i) => x === arr[i]);
@@ -367,15 +392,16 @@ export function buildDay(st, date, calendar, calendarDates) {
       const b1 = Math.min(BUCKETS_PER_DAY - 1, Math.floor(end / BUCKET_SEC));
       for (let b = b0; b <= b1; b++) {
         const from = b * BUCKET_SEC;
-        buckets[b].push([ref, trip.route, trip.headsign, trip.pattern, arr, sameDep ? 0 : dep, clipTrack(track, from, from + BUCKET_SEC)]);
+        buckets[b].push([ref, trip.route, pat.hsRuns, trip.pattern, arr, sameDep ? 0 : dep, clipTrack(track, from, from + BUCKET_SEC)]);
       }
-      const pstops = st.patterns[trip.pattern].stops;
+      const pstops = pat.stops;
       for (let i = 0; i + 1 < arr.length; i++) { // 終点は乗る人がいないので除く
+        if (pat.noBoard.includes(i)) continue; // 降車専用
         const t = arr[i];
         if (t < 0 || t >= 86400) continue;
         const gi = st.stops[pstops[i]][4];
         const shard = arrivals[Math.floor(t / 3600)][groupShard(gi)];
-        (shard[gi] ||= []).push([t, ref, trip.route, trip.headsign, trip.pattern, i, pstops[i], dep[0]]);
+        (shard[gi] ||= []).push([t, ref, trip.route, pat.hsAt[i], trip.pattern, i, pstops[i], dep[0]]);
       }
     }
   }
