@@ -1,6 +1,13 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "wrangler-dev", "runtimeExecutable": "npx", "runtimeArgs": ["wrangler", "dev", "--port", "8790"], "port": 8790 }
+    {
+      "name": "dev",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "scripts/dev.mjs"
+      ],
+      "port": 8790
+    }
   ]
 }

@@ -1,18 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeKvEntries } from '../scripts/lib/kv-entries.js';
+import { makeEntries } from '../scripts/lib/entries.js';
 import { loadFixture, fakeEnv } from './helpers.js';
 
-globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
-const { default: worker } = await import('../src/worker.js');
+const { default: worker } = await import('../src/api.js');
 
 const files = loadFixture();
-const { entries } = makeKvEntries(files, { version: 'v1', dates: ['20261204', '20261205'], includeStatic: true });
+const { entries } = makeEntries(files, { version: 'v1', dates: ['20261204', '20261205'], includeStatic: true });
 entries.push({ key: 'meta', value: JSON.stringify({ version: 'v1', feedDate: '20261110', dates: ['20261204'], updatedAt: 'x' }) });
 const env = fakeEnv(entries, { CONTACT_URL: 'https://example.com/issues' });
-const ctx = { waitUntil() {} };
 const get = async (path) => {
-  const res = await worker.fetch(new Request(`https://x${path}`), env, ctx);
+  const res = await worker.fetch(new Request(`https://x${path}`), env);
   return { status: res.status, body: await res.json() };
 };
 
@@ -28,7 +26,7 @@ test('車両一覧', async () => {
 
 test('時刻指定は開発時だけ（本番は無視する）', async () => {
   const prod = { ...env, ALLOW_TIME_OVERRIDE: undefined };
-  const res = await worker.fetch(new Request('https://x/api/vehicles?at=2026-12-04T08:03'), prod, ctx);
+  const res = await worker.fetch(new Request('https://x/api/vehicles?at=2026-12-04T08:03'), prod);
   const body = await res.json();
   assert.notEqual(body.time, '08:03');
 });
@@ -89,24 +87,14 @@ test('全件ダンプにつながる入口は無い', async () => {
 
 test('データ未投入なら 503', async () => {
   const empty = fakeEnv([]);
-  const res = await worker.fetch(new Request('https://x/api/vehicles'), empty, ctx);
+  const res = await worker.fetch(new Request('https://x/api/vehicles'), empty);
   assert.equal(res.status, 503);
 });
 
-test('KV の上限超過は「本日の利用上限」として返す', async () => {
-  const limitEnv = fakeEnv([]);
-  limitEnv.DATA = { async get() { throw new Error('KV GET failed: 429 Too Many Requests (daily limit exceeded)'); } };
-  const res = await worker.fetch(new Request('https://x/api/vehicles'), limitEnv, ctx);
-  const body = await res.json();
-  assert.equal(res.status, 503);
-  assert.equal(body.code, 'daily_limit');
-  assert.match(body.error, /9 時に再開/);
-});
-
-test('KV のほかのエラーは上限扱いにしない', async () => {
+test('データの読み出しに失敗したら 500', async () => {
   const errEnv = fakeEnv([]);
   errEnv.DATA = { async get() { throw new Error('network down'); } };
-  const res = await worker.fetch(new Request('https://x/api/vehicles'), errEnv, ctx);
+  const res = await worker.fetch(new Request('https://x/api/vehicles'), errEnv);
   assert.equal(res.status, 500);
 });
 
@@ -154,8 +142,8 @@ test('経路：逆向き・未指定・同じバス停', async () => {
   const rev = (await get(`/api/plan?from=${b}&to=${a}&at=2026-12-04T07:55`)).body;
   assert.equal(rev.routes.length, 0);
   assert.equal(rev.departures.length, 0);
-  assert.equal((await get(`/api/plan?to=${a}`)).status, 404);
-  assert.equal((await get(`/api/plan?from=${a}&to=${a}`)).status, 400);
+  assert.equal((await get(`/api/plan?to=${a}&at=2026-12-04T07:55`)).status, 404);
+  assert.equal((await get(`/api/plan?from=${a}&to=${a}&at=2026-12-04T07:55`)).status, 400);
 });
 
 test('バス停の系統と行き先の一覧（経由地つき、終点で終わる系統は除く）', async () => {
@@ -188,4 +176,32 @@ test('検索結果に、そのバス停から乗れる系統番号を付ける�
 test('about はデータの版を返す（お気に入りの引き直しに使う）', async () => {
   const { body } = await get('/api/about');
   assert.equal(body.data, 'v1');
+});
+
+test('今日の分のデータが無ければ、空ではなく 503 で知らせる', async () => {
+  const res = await worker.fetch(new Request('https://x/api/vehicles?at=2026-12-20T08:03'), env);
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error, /更新が止まっている/);
+});
+
+test('時刻で変わる応答は CDN だけで短く覚える', async () => {
+  const res = await worker.fetch(new Request('https://x/api/vehicles?at=2026-12-04T08:03'), env);
+  assert.equal(res.headers.get('cache-control'), 'public, max-age=0, s-maxage=30');
+});
+
+test('refresh は合言葉が合うときだけ再デプロイを始める', async () => {
+  const calls = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (u) => { calls.push(u); return new Response('{}'); };
+  try {
+    const e = { ...env, CRON_SECRET: 's', DEPLOY_HOOK_URL: 'https://hook.example/x' };
+    const call = (h, en = e) => worker.fetch(new Request('https://x/api/refresh', { headers: h }), en);
+    assert.equal((await call({})).status, 401);
+    assert.equal((await call({ authorization: 'Bearer undefined' }, { ...env })).status, 401);
+    assert.equal(calls.length, 0);
+    const ok = await call({ authorization: 'Bearer s' });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(calls, ['https://hook.example/x']);
+  } finally { globalThis.fetch = orig; }
 });

@@ -19,7 +19,7 @@
 ### ライセンス上の配慮（第8条4項：元データを復元できる形で公開しない）
 
 - 時刻表・stop_times・shapes を丸ごと返す API や静的 JSON は置いていません。加工済みデータは
-  Workers KV に置き、Worker からだけ読みます（公開バケットにしない）。
+  API の関数にだけ同梱し、URL では公開しません（リポジトリにも入れません）。
 - API が返すのは次の分だけで、件数に上限があります。
   | API | 返すもの | 上限 |
   |---|---|---|
@@ -33,8 +33,7 @@
   | `GET /api/routes/lines?names=` | 選んだ系統のルート線 | 8 系統 × 6 パターン |
   | `GET /api/stops?bbox=` | 地図に映っている範囲の停留所（広すぎる範囲は返さない） | 300 件 |
   | `GET /api/search?q=` | 停留所名の検索（乗れる系統番号つき） | 20 件 |
-- 時刻は常にサーバーの現在時刻です。任意の時刻を指定する手段は、ローカル開発（`.dev.vars` の
-  `ALLOW_TIME_OVERRIDE=1`）だけで有効です。
+- 時刻は常にサーバーの現在時刻です。任意の時刻を指定する手段は、ローカル開発（`npm run dev`）だけで有効です。
 
 ## お問い合わせ
 
@@ -61,10 +60,11 @@
 ## しくみ
 
 ```
-GitHub Actions（毎日 03:30 JST）
-  ODPT から GTFS を取得 → テスト → 前処理 → Workers KV を更新 → wrangler deploy
-Cloudflare Workers（Free プラン、1 つの Worker）
-  /api/*  … KV を読んで推定位置・到着予想を計算（src/worker.js）
+Vercel の cron（毎日 3 時台 JST）→ /api/refresh → Deploy Hook で再デプロイ
+ビルド（vercel.json の buildCommand）
+  テスト → ODPT から GTFS を取得 → 前処理 → data/kv/ に 7 日分を作る
+Vercel（Hobby プラン、東京リージョン）
+  /api/*  … 同梱したデータを読んで推定位置・到着予想を計算（api/index.js → src/api.js）
   それ以外 … 静的ファイル（public/、Leaflet ＋ 素の JS）
 ```
 
@@ -74,11 +74,11 @@ Cloudflare Workers（Free プラン、1 つの Worker）
 - **前処理**（`scripts/`）：
   - サービス日（calendar / calendar_dates）から、実際の日付（日本時間）ごとに走る便を求めます。
     前日のサービス日で 24:00 を超える便は、翌日の 0 時台以降として入ります。
-  - 便を 10 分刻みの区間に分け、区間ごとに 1 つの KV キーにします（1 リクエストで読むキーは 1 つ）。
-    各便には区間内の軌跡（時刻・緯度・経度）を前計算しておくので、Worker は二分探索と補間だけです。
-  - 到着予想は 1 時間 × 停留所 4 分割のキーにします。
-- **無料枠への配慮**：Workers KV の書き込みは 1 日 1,000 回まで。1 日分は最大 240 キーで、
-  同じ版で書き込み済みの日付は書きません。空の区間は書きません。上限（900）を超える更新は中止します。
+  - 便を 10 分刻みの区間に分け、区間ごとに 1 つのファイルにします（必要な区間だけ読む）。
+    各便には区間内の軌跡（時刻・緯度・経度）を前計算しておくので、API は二分探索と補間だけです。
+  - 到着予想は 1 時間 × 停留所 4 分割のファイルにします。
+- **更新に失敗したとき**：ビルドが失敗し、公開中の版がそのまま残ります。7 日分を入れてあるので、
+  数日は表示が続きます。それも切れたら「更新が止まっている」と案内します。
 
 ## 開発
 
@@ -91,36 +91,31 @@ npm test                       # 前処理・位置計算・API のテスト（�
 
 ```bash
 ODPT_TOKEN=... npm run fetch    # data/gtfs.zip に最新版を取得（日付はカタログから自動）
-npm run update:local           # ローカルの KV に投入
-npx wrangler dev               # http://localhost:8787
+npm run data                   # data/kv/ に加工済みデータを作る
+npm run dev                    # http://localhost:8790
 ```
 
-模擬データ（`test/fixtures/mini`）で画面を確かめるときは、`?at=2026-12-04T08:03` のように時刻を固定できます（ローカルだけ）。
+画面を確かめるときは、`?at=2026-12-24T08:03` のように時刻を固定できます（ローカルだけ）。
 
-## 公開までの手順（利用者が自分で行うこと）
+## 公開までの手順
 
 1. [developer.odpt.org](https://developer.odpt.org/) でユーザー登録し、アクセストークンを取得
-2. Cloudflare アカウントを作成し、`npx wrangler login`
-3. `npx wrangler kv namespace create DATA` を実行し、表示された `id` を `wrangler.toml` に書く
-4. `wrangler.toml` の `CONTACT_URL` に問い合わせ先（URL かメールアドレス）を書き、README の「お問い合わせ」も同じものにする
-5. GitHub に公開リポジトリを作成し、Secrets に `ODPT_TOKEN`・`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID` を登録
-   - `CLOUDFLARE_API_TOKEN` は「Edit Cloudflare Workers」テンプレートで作成（Workers KV Storage の編集権限を含む）
-6. Actions の `daily-update` を手動実行（workflow_dispatch）して初回のデータ投入とデプロイを行う
+2. Vercel でこのリポジトリを Import し、環境変数 `ODPT_TOKEN` を入れてデプロイ（ほかの設定は `vercel.json` にある）
+3. 毎日の自動更新：Settings → Git → Deploy Hooks で `main` のフックを作り、環境変数に
+   `DEPLOY_HOOK_URL`（フックの URL）と `CRON_SECRET`（長いランダムな文字列）を入れて再デプロイ
 
-トークンはコードやリポジトリに書かないでください（`.dev.vars`・`data/` は `.gitignore` 済み）。
+トークンとフックの URL は、コードやリポジトリに書かないでください（`.env`・`data/` は `.gitignore` 済み）。
 
-## 無料枠の目安（2026-12-04 に公式ドキュメントで確認）
+## 無料枠の目安（2026-12-24 に公式ドキュメントで確認）
 
-| サービス | 無料枠 | 超えたとき |
+| サービス | 無料枠（Vercel Hobby、月あたり） | 超えたとき |
 |---|---|---|
-| Cloudflare Workers（Free） | 1 日 10 万リクエスト、1 回 CPU 10ms | Error 1027（その日は API が止まる）。課金・自動アップグレードは無い |
-| 静的ファイル（Workers Static Assets） | 無料・無制限 | 10 万回の上限に数えるかは公式に記載なし |
-| Workers KV（Free） | 読み取り 10 万回／日、書き込み 1,000 回／日、保存 1GB | その種類の操作がエラーになる |
-| GitHub Actions | 公開リポジトリの標準ランナーは無料 | — |
+| 関数の呼び出し | 100 万回 | 課金はなく、止まる（30 日待つ。自動では戻らないことがある） |
+| 関数の CPU 時間 | 4 時間 | 同上 |
+| CDN へのリクエスト（静的ファイルを含む） | 100 万回 | 同上 |
+| データ転送 | 100 GB | 同上 |
 | OSM タイル（tile.openstreetmap.org） | 無料・ベストエフォート | サービスに負荷をかけると予告なく遮断されることがある |
 
-- 上限は毎日 0:00 UTC（日本時間 9:00）に戻ります。
-- 1 人が画面を開いている間は 30 秒ごとに 1 回 API を呼びます（画面が裏に回ると止めます）。
-  5 分見る人なら停留所の表示なども含めて 15 回前後なので、1 日およそ 6,000 人が目安です。
-- KV の読み取りは、Worker 内で数分間覚えておいて減らしています。
-- `*.workers.dev` で Cache API が効くかは公式に明記がなく、未確認です。
+- 画面を開いている間は 30 秒ごとに 1 回 API を呼びます（画面が裏に回ると止めます）。
+  1 人が 5 分見ると、静的ファイルを含めて 25 回前後なので、1 日およそ 1,300 人が目安です。
+- 車両位置は 30 秒、到着予想は 20 秒、CDN で全利用者が共有し、関数の呼び出しを減らしています。

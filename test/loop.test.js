@@ -1,12 +1,11 @@
 // 実データにある形：折り返し系統（同じバス停を往復で 2 回通る）、途中で変わる行き先表示、降車専用・乗車専用
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeKvEntries } from '../scripts/lib/kv-entries.js';
+import { makeEntries } from '../scripts/lib/entries.js';
 import { routeLabel } from '../scripts/lib/build.js';
 import { fakeEnv } from './helpers.js';
 
-globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
-const { default: worker } = await import('../src/worker.js');
+const { default: worker } = await import('../src/api.js');
 
 // 12 系統：大学 → 四条 → 三条（折り返し）→ 四条 → 大学
 const times = ['08:00', '08:10', '08:20', '08:30', '08:40'];
@@ -26,10 +25,10 @@ B,三条京阪前,,35.009,135.772`,
     [0, 1, 2, 3].flatMap((k) => times.map((t, i) => row(`T${k}`, i, `${t.slice(0, 3)}${String(Number(t.slice(3)) + k).padStart(2, '0')}`))).join('\n')}`,
   'calendar.txt': 'service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nWD,1,1,1,1,1,0,0,20260101,20271231',
 };
-const { entries } = makeKvEntries(files, { version: 'v1', dates: ['20261204'], includeStatic: true });
+const { entries } = makeEntries(files, { version: 'v1', dates: ['20261204'], includeStatic: true });
 entries.push({ key: 'meta', value: JSON.stringify({ version: 'v1', feedDate: 'x', dates: ['20261204'], updatedAt: 'x' }) });
 const env = fakeEnv(entries);
-const get = async (path) => (await worker.fetch(new Request(`https://x${path}`), env, { waitUntil() {} })).json();
+const get = async (path) => (await worker.fetch(new Request(`https://x${path}`), env)).json();
 const gid = async (n) => (await get(`/api/search?q=${encodeURIComponent(n)}`)).results[0].group;
 
 test('系統名は「市バス」と全角を外す', () => {

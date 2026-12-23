@@ -29,7 +29,7 @@
   // ---- API ----
   // 開発時だけ ?at=2026-12-04T08:03 で時刻を固定できる（本番の API は無視する）
   const atParam = new URLSearchParams(location.search).get('at');
-  class LimitError extends Error { constructor() { super('本日の利用上限に達しました'); this.limit = true; } }
+  class LimitError extends Error { constructor() { super('利用上限に達しました'); this.limit = true; } }
   let dataVer = null; // 表示中のデータの版（ブラウザのキャッシュに古い版の応答が残っていても使わないよう URL に付ける）
   const api = (path, params = {}, init = undefined) => {
     const u = new URL(path, location.origin);
@@ -39,9 +39,9 @@
     return fetch(u, init).then(async (r) => {
       const text = await r.text();
       let body = null;
-      try { body = JSON.parse(text); } catch { /* Cloudflare のエラーページ（HTML）など */ }
-      // Workers の 1 日の上限（Error 1027）や KV の上限
-      if (r.status === 429 || body?.code === 'daily_limit' || (!body && /\b1027\b/.test(text))) {
+      try { body = JSON.parse(text); } catch { /* Vercel のエラーページなど */ }
+      // Vercel の無料枠を超えて止められたとき（402 や DEPLOYMENT_PAUSED など）
+      if (r.status === 429 || r.status === 402 || /DEPLOYMENT_(PAUSED|DISABLED)/.test(text)) {
         setLimited(true);
         throw new LimitError();
       }

@@ -1,5 +1,5 @@
-// 前処理と Worker で共有する、KV のキー設計と定数。
-// KV に置くデータの形を変えたら上げる（版に含まれるので、GTFS が同じでも書き直される）
+// 前処理と API で共有する、加工済みデータのキー設計と定数。
+// データの形を変えたら上げる（版に含まれるので、ブラウザに残った古い形の応答を使わずに済む）
 export const DATA_FORMAT = 5;
 export const BUCKET_SEC = 600; // 10 分刻み
 export const BUCKETS_PER_DAY = 86400 / BUCKET_SEC;
@@ -8,6 +8,8 @@ export const PATTERN_SHARDS = 16;
 
 export const groupShard = (gi) => gi % ARRIVAL_SHARDS;
 export const patternShard = (pi) => pi % PATTERN_SHARDS;
+
+export const fileName = (key) => `${key.replaceAll(':', '_')}.json.gz`;
 
 export const keys = {
   meta: () => 'meta',

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "npm test && node scripts/build-data.mjs",
+  "outputDirectory": "public",
+  "regions": ["hnd1"],
+  "functions": { "api/index.js": { "includeFiles": "data/kv/**" } },
+  "rewrites": [{ "source": "/api/(.*)", "destination": "/api/index?__path=$1" }],
+  "crons": [{ "path": "/api/refresh", "schedule": "0 18 * * *" }]
+}

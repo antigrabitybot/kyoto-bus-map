@@ -1,18 +1,8 @@
-// 加工済みデータを KV の (key, value) の列にする。空の区間は書かない（書き込み回数の節約）。
+// 加工済みデータを (key, value) の列にする。空の区間は作らない。
 import { buildStatic, buildDay, loadGtfs } from './build.js';
 import { keys, PATTERN_SHARDS, patternShard } from '../../src/layout.js';
 
-const DAY_KEEP_SEC = 2 * 86400; // 日付キーは、その日が終わってから 2 日で消える
-
-export function dateEndEpoch(date) {
-  // 日本時間 date の 24:00 を UNIX 秒で
-  const y = Number(date.slice(0, 4));
-  const m = Number(date.slice(4, 6));
-  const d = Number(date.slice(6, 8));
-  return Date.UTC(y, m - 1, d + 1) / 1000 - 9 * 3600;
-}
-
-export function makeKvEntries(files, { version, dates, includeStatic }) {
+export function makeEntries(files, { version, dates, includeStatic }) {
   const g = loadGtfs(files);
   const st = buildStatic(g);
   const entries = [];
@@ -39,7 +29,6 @@ export function makeKvEntries(files, { version, dates, includeStatic }) {
 
   for (const date of dates) {
     const day = buildDay(st, date, g.calendar, g.calendarDates);
-    const expiration = dateEndEpoch(date) + DAY_KEEP_SEC;
     let maxBucket = 0;
     let maxArr = 0;
     let n = 0;
@@ -47,14 +36,14 @@ export function makeKvEntries(files, { version, dates, includeStatic }) {
       if (!trips.length) return;
       const value = JSON.stringify(trips);
       maxBucket = Math.max(maxBucket, value.length);
-      entries.push({ key: keys.bucket(version, date, b), value, expiration });
+      entries.push({ key: keys.bucket(version, date, b), value });
       n++;
     });
     day.arrivals.forEach((shards, h) => shards.forEach((obj, s) => {
       if (!Object.keys(obj).length) return;
       const value = JSON.stringify(obj);
       maxArr = Math.max(maxArr, value.length);
-      entries.push({ key: keys.arrivals(version, date, h, s), value, expiration });
+      entries.push({ key: keys.arrivals(version, date, h, s), value });
       n++;
     }));
     const peak = Math.max(0, ...day.buckets.map((b) => b.length));

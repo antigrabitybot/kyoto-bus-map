@@ -4,22 +4,20 @@
   "description": "",
   "scripts": {
     "test": "node --test \"test/*.test.js\"",
-    "dev": "wrangler dev",
+    "dev": "node scripts/dev.mjs",
     "fetch": "node scripts/fetch-gtfs.mjs data/gtfs.zip",
-    "update:local": "node scripts/update.mjs --zip data/gtfs.zip --local",
-    "update:remote": "node scripts/update.mjs --zip data/gtfs.zip --remote",
-    "deploy": "wrangler deploy"
+    "data": "node scripts/build-data.mjs --zip data/gtfs.zip"
   },
   "author": "",
-  "license": "ISC",
   "type": "module",
   "devDependencies": {
-    "fflate": "^0.8.3",
-    "leaflet": "^1.9.4",
-    "wrangler": "^4.171.0"
+    "leaflet": "^1.9.4"
   },
   "private": true,
-  "allowScripts": {
-    "workerd@1.20261201.1": true
+  "dependencies": {
+    "fflate": "^0.8.3"
+  },
+  "engines": {
+    "node": "24.x"
   }
 }

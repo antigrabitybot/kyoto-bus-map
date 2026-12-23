@@ -1,4 +1,4 @@
-// API ＋ 静的ファイル配信。
+// API。
 // ライセンス（公共交通オープンデータ基本ライセンス 第8条4項）に従い、
 // 元データ（時刻表・stop_times・shapes）を復元できる形では返さない：
 //  - 時刻は常にサーバーの現在時刻。任意の時刻を指定する手段は開発時だけ
@@ -51,21 +51,19 @@ const hhmm = (sec) => {
   return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}`;
 };
 
-// ---- KV 読み出し（isolate 内で短時間覚えておく）----
-const memos = new WeakMap(); // KV の束ね（env.DATA）ごと
+// ---- データの読み出し（関数の中で短時間覚えておく）----
+const memos = new WeakMap(); // データの置き場（env.DATA）ごと
 const MEMO_MAX = 64;
-async function kvJson(env, key, ttlMs = 60_000) {
+async function readData(env, key, ttlMs = 60_000) {
   let memo = memos.get(env.DATA);
   if (!memo) memos.set(env.DATA, (memo = new Map()));
   const hit = memo.get(key);
   if (hit && hit.exp > Date.now()) return hit.value;
   let value;
   try {
-    value = await env.DATA.get(key, { type: 'json', cacheTtl: 300 });
+    value = await env.DATA.get(key);
   } catch (e) {
     if (hit) return hit.value; // 読めなくても、覚えている古い値があれば使う
-    // 無料枠（読み取り 1 日 10 万回）を超えると KV の操作がエラーになる
-    if (/limit|exceed|quota|429/i.test(String(e?.message))) throw new HttpError(503, DAILY_LIMIT_MESSAGE, 'daily_limit');
     throw e;
   }
   if (memo.size >= MEMO_MAX) memo.delete(memo.keys().next().value);
@@ -74,39 +72,39 @@ async function kvJson(env, key, ttlMs = 60_000) {
 }
 
 async function meta(env) {
-  const m = await kvJson(env, keys.meta(), 60_000);
+  const m = await readData(env, keys.meta(), 60_000);
   if (!m) throw new HttpError(503, 'データを準備中です');
   return m;
 }
 
-const DAILY_LIMIT_MESSAGE = '本日の利用上限に達しました。日本時間 9 時に再開します。';
-
 class HttpError extends Error {
-  constructor(status, message, code = undefined) { super(message); this.status = status; this.code = code; }
+  constructor(status, message) { super(message); this.status = status; }
 }
 
-const json = (data, { maxAge = 0, status = 200 } = {}) =>
+// maxAge：ブラウザと CDN の両方で覚えてよい秒数。shared：CDN（全利用者で共有）だけで覚える秒数。
+// 時刻で変わるものを両方で覚えると、「あと何分」の古さが重なる
+const json = (data, { maxAge = 0, shared = maxAge, status = 200 } = {}) =>
   new Response(JSON.stringify(data), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
-      'cache-control': maxAge ? `public, max-age=${maxAge}` : 'no-store',
+      'cache-control': shared ? `public, max-age=${maxAge}, s-maxage=${shared}` : 'no-store',
       'x-content-type-options': 'nosniff',
     },
   });
 
 async function routesTable(env, ver) {
-  const r = await kvJson(env, keys.routes(ver), 600_000);
+  const r = await readData(env, keys.routes(ver), 600_000);
   if (!r) throw new HttpError(503, 'データを準備中です');
   return r;
 }
 async function stopsTable(env, ver) {
-  const s = await kvJson(env, keys.stops(ver), 600_000);
+  const s = await readData(env, keys.stops(ver), 600_000);
   if (!s) throw new HttpError(503, 'データを準備中です');
   return s;
 }
 async function bucketTrips(env, ver, date, sec) {
-  return (await kvJson(env, keys.bucket(ver, date, Math.floor(sec / BUCKET_SEC)), 120_000)) || [];
+  return (await readData(env, keys.bucket(ver, date, Math.floor(sec / BUCKET_SEC)), 120_000)) || [];
 }
 
 // ---- ハンドラ ----
@@ -135,7 +133,7 @@ async function vehicleDetail(env, url, ref) {
   const [rt, st, pat] = await Promise.all([
     routesTable(env, m.version),
     stopsTable(env, m.version),
-    kvJson(env, keys.patterns(m.version, patternShard(trip[3])), 600_000),
+    readData(env, keys.patterns(m.version, patternShard(trip[3])), 600_000),
   ]);
   const p = pat?.[trip[3]];
   const r = rt.routes[trip[1]];
@@ -221,7 +219,7 @@ async function upcomingAt(env, m, now, gi) {
   const reads = [[now.date, h, 0], h < 23 ? [now.date, h + 1, 0] : [nextDate(now.date), 0, 86400]];
   const [trips, ...hours] = await Promise.all([
     bucketTrips(env, m.version, now.date, now.sec),
-    ...reads.map(([d, hh]) => kvJson(env, keys.arrivals(m.version, d, hh, sh), 120_000)),
+    ...reads.map(([d, hh]) => readData(env, keys.arrivals(m.version, d, hh, sh), 120_000)),
   ]);
   const running = new Map(trips.map((t) => [t[0], t]));
   const out = [];
@@ -273,7 +271,7 @@ async function arrivals(env, url, gi) {
 // パターンをまとめて読む（シャード単位、isolate 内で覚える）
 async function loadPatterns(env, ver, ids) {
   const shards = [...new Set(ids.map(patternShard))];
-  const data = await Promise.all(shards.map((sh) => kvJson(env, keys.patterns(ver, sh), 600_000)));
+  const data = await Promise.all(shards.map((sh) => readData(env, keys.patterns(ver, sh), 600_000)));
   const byShard = new Map(shards.map((sh, i) => [sh, data[i] || {}]));
   return new Map(ids.map((pi) => [pi, byShard.get(patternShard(pi))[pi]]).filter(([, p]) => p));
 }
@@ -474,54 +472,52 @@ async function about(env) {
   return { feedDate: m.feedDate, updatedAt: m.updatedAt, data: m.version, source: SOURCE, contact: env.CONTACT_URL || '' };
 }
 
+// 毎日 1 回 Vercel の cron から呼ばれ、再デプロイ（＝最新の時刻表の取り込み）を始める
+async function refresh(request, env) {
+  if (!env.CRON_SECRET || request.headers.get('authorization') !== `Bearer ${env.CRON_SECRET}`) throw new HttpError(401, 'Unauthorized');
+  if (!env.DEPLOY_HOOK_URL) throw new HttpError(500, 'DEPLOY_HOOK_URL が未設定です');
+  const r = await fetch(env.DEPLOY_HOOK_URL, { method: 'POST' });
+  if (!r.ok) throw new HttpError(502, `再デプロイを始められませんでした（HTTP ${r.status}）`);
+  return json({ ok: true });
+}
+
+// 更新が何日も止まって今日の分が無いとき、「バスが走っていない」と見せないための確認
+const TIMED = /^\/api\/(vehicles|plan)|\/arrivals$/;
+async function requireToday(env, url) {
+  const m = await meta(env);
+  if (!m.dates.includes(jstNow(env, url).date)) throw new HttpError(503, '時刻表の更新が止まっているため、今日の分を表示できません');
+}
+
 // ---- ルーティング ----
-async function route(request, env, ctx) {
+async function route(request, env) {
   const url = new URL(request.url);
   const p = url.pathname;
   if (request.method !== 'GET') throw new HttpError(405, 'GET のみ');
 
-  if (p === '/api/vehicles') {
-    // 30 秒単位で全利用者共有のキャッシュ
-    const now = jstNow(env, url);
-    const tick = Math.floor(now.ms / 1000 / VEHICLE_TICK_SEC);
-    const override = env.ALLOW_TIME_OVERRIDE === '1' && url.searchParams.get('at');
-    const cacheKey = new Request(`${url.origin}/__cache/vehicles/${tick}`);
-    const cache = caches.default;
-    if (!override) {
-      const hit = await cache.match(cacheKey);
-      if (hit) return hit;
-    }
-    const res = json(await vehicles(env, url), { maxAge: 15 });
-    if (!override) {
-      const toCache = res.clone();
-      toCache.headers.set('cache-control', `public, max-age=${VEHICLE_TICK_SEC}`);
-      ctx.waitUntil(cache.put(cacheKey, toCache));
-    }
-    return res;
-  }
+  if (TIMED.test(p)) await requireToday(env, url);
+  if (p === '/api/vehicles') return json(await vehicles(env, url), { shared: VEHICLE_TICK_SEC });
   let mm;
-  if ((mm = /^\/api\/vehicles\/([0-9]{4}[tp][0-9]{1,6})$/.exec(p))) return json(await vehicleDetail(env, url, mm[1]), { maxAge: 15 });
+  if ((mm = /^\/api\/vehicles\/([0-9]{4}[tp][0-9]{1,6})$/.exec(p))) return json(await vehicleDetail(env, url, mm[1]), { shared: 15 });
   if (p === '/api/stops') return json(await stopsInView(env, url), { maxAge: 600 });
   if (p === '/api/search') return json(await search(env, url), { maxAge: 600 });
-  if ((mm = /^\/api\/groups\/(\d{1,6})\/arrivals$/.exec(p))) return json(await arrivals(env, url, Number(mm[1])), { maxAge: 20 });
+  if ((mm = /^\/api\/groups\/(\d{1,6})\/arrivals$/.exec(p))) return json(await arrivals(env, url, Number(mm[1])), { shared: 20 });
   if ((mm = /^\/api\/patterns\/(\d{1,6})$/.exec(p))) return json(await pattern(env, Number(mm[1])), { maxAge: 600 });
   if ((mm = /^\/api\/groups\/(\d{1,6})\/lines$/.exec(p))) return json(await groupLines(env, Number(mm[1])), { maxAge: 600 });
   if (p === '/api/nearby') return json(await nearby(env, url), { maxAge: 60 });
   if (p === '/api/routes') return json(await routeList(env), { maxAge: 600 });
   if (p === '/api/routes/lines') return json(await routeLines(env, url), { maxAge: 600 });
-  if (p === '/api/plan') return json(await plan(env, url), { maxAge: 20 });
+  if (p === '/api/plan') return json(await plan(env, url), { shared: 20 });
+  if (p === '/api/refresh') return refresh(request, env);
   if (p === '/api/about') return json(await about(env), { maxAge: 300 });
   throw new HttpError(404, 'Not Found');
 }
 
 export default {
-  async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+  async fetch(request, env) {
     try {
-      return await route(request, env, ctx);
+      return await route(request, env);
     } catch (e) {
-      if (e instanceof HttpError) return json({ error: e.message, code: e.code }, { status: e.status });
+      if (e instanceof HttpError) return json({ error: e.message }, { status: e.status });
       console.error(e);
       return json({ error: 'サーバーエラー' }, { status: 500 });
     }

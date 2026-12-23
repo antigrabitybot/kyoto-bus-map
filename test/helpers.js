@@ -8,19 +8,18 @@ export function loadFixture(name = 'mini') {
   return files;
 }
 
-// Worker 用の簡易 KV と環境
+// API 用の簡易なデータ置き場と環境
 export function fakeEnv(entries, extra = {}) {
   const store = new Map(entries.map((e) => [e.key, e.value]));
   return {
     store,
     DATA: {
-      async get(key, opts) {
+      async get(key) {
         const v = store.get(key);
         if (v == null) return null;
-        return opts?.type === 'json' ? JSON.parse(v) : v;
+        return JSON.parse(v);
       },
     },
-    ASSETS: { fetch: async () => new Response('asset') },
     ALLOW_TIME_OVERRIDE: '1',
     ...extra,
   };
