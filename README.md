@@ -27,7 +27,7 @@
   | `GET /api/vehicles/:ref` | いま走っている 1 台の、この先の停留所と到着予想 | 40 停留所 |
   | `GET /api/groups/:id/arrivals` | 1 停留所の 60 分先までの到着予想（系統と行き先ごとに次の 3 本） | 200 件 |
   | `GET /api/patterns/:id` | 1 系統 1 パターンのルート線と停留所 | 1 本 |
-  | `GET /api/groups/:id/lines` | 1 停留所を通る路線（その停留所から先の区間） | 40 パターン |
+  | `GET /api/groups/:id/lines` | 1 停留所を通る路線（その停留所から先の区間） | 200 パターン |
   | `GET /api/plan?from=&to=` | 出発→目的を乗り換えなしで結ぶ系統の区間と、60 分先までの出発（到着は目安） | 40 件 |
   | `GET /api/routes` | 系統番号と色の一覧 | 400 |
   | `GET /api/routes/lines?names=` | 選んだ系統のルート線 | 8 系統 × 6 パターン |
@@ -39,7 +39,7 @@
 ## お問い合わせ
 
 このアプリについてのお問い合わせは、**京都市交通局や公共交通オープンデータセンターではなく**、
-アプリの問い合わせ先へお願いします：（**ここに問い合わせ先を書く**。`wrangler.toml` の `CONTACT_URL` と同じもの）
+アプリの問い合わせ先へお願いします：[GitHub の Issues](https://github.com/antigrabitybot/kyoto-bus-map/issues)
 
 ## 使い方
 
