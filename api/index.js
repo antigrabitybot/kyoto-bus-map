@@ -5,8 +5,6 @@ import { fileStore } from '../src/file-store.js';
 const env = {
   DATA: fileStore(),
   CONTACT_URL: 'https://github.com/antigrabitybot/kyoto-bus-map/issues',
-  CRON_SECRET: process.env.CRON_SECRET,
-  DEPLOY_HOOK_URL: process.env.DEPLOY_HOOK_URL,
 };
 
 export default {

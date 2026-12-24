@@ -472,15 +472,6 @@ async function about(env) {
   return { feedDate: m.feedDate, updatedAt: m.updatedAt, data: m.version, source: SOURCE, contact: env.CONTACT_URL || '' };
 }
 
-// 毎日 1 回 Vercel の cron から呼ばれ、再デプロイ（＝最新の時刻表の取り込み）を始める
-async function refresh(request, env) {
-  if (!env.CRON_SECRET || request.headers.get('authorization') !== `Bearer ${env.CRON_SECRET}`) throw new HttpError(401, 'Unauthorized');
-  if (!env.DEPLOY_HOOK_URL) throw new HttpError(500, 'DEPLOY_HOOK_URL が未設定です');
-  const r = await fetch(env.DEPLOY_HOOK_URL, { method: 'POST' });
-  if (!r.ok) throw new HttpError(502, `再デプロイを始められませんでした（HTTP ${r.status}）`);
-  return json({ ok: true });
-}
-
 // 更新が何日も止まって今日の分が無いとき、「バスが走っていない」と見せないための確認
 const TIMED = /^\/api\/(vehicles|plan)|\/arrivals$/;
 async function requireToday(env, url) {
@@ -507,7 +498,6 @@ async function route(request, env) {
   if (p === '/api/routes') return json(await routeList(env), { maxAge: 600 });
   if (p === '/api/routes/lines') return json(await routeLines(env, url), { maxAge: 600 });
   if (p === '/api/plan') return json(await plan(env, url), { shared: 20 });
-  if (p === '/api/refresh') return refresh(request, env);
   if (p === '/api/about') return json(await about(env), { maxAge: 300 });
   throw new HttpError(404, 'Not Found');
 }

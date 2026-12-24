@@ -1,0 +1,43 @@
+# 毎日 1 回、中身のないコミットを main に積む。Vercel がそれを合図に再ビルドし、最新の時刻表を取り込む。
+# 秘密の値は使わない（ODPT のトークンは Vercel の環境変数だけにある）。
+name: 時刻表の更新
+
+on:
+  schedule:
+    - cron: '23 18 * * *' # 3:23 JST。混み合う毎時 0 分を避ける
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: daily-update
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - name: 再ビルドの合図を送る
+        env:
+          OWNER: ${{ github.repository_owner }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+        run: |
+          # Vercel の Hobby プランは、持ち主以外のコミットをデプロイしないことがある
+          git config user.name "$OWNER"
+          git config user.email "$OWNER_ID+$OWNER@users.noreply.github.com"
+          date -u +%Y-%m-%dT%H:%M:%S > "$RUNNER_TEMP/start"
+          git commit --allow-empty -m "時刻表の更新 $(TZ=Asia/Tokyo date +%F)"
+          git push origin HEAD:main
+      - name: 公開中のデータが新しくなったか確かめる
+        run: |
+          start=$(cat "$RUNNER_TEMP/start")
+          for i in $(seq 40); do
+            sleep 15
+            at=$(curl -fsS https://kyoto-bus-map.vercel.app/api/about | jq -er .updatedAt) || continue
+            if [[ "$at" > "$start" ]]; then echo "更新できました: $at"; exit 0; fi
+          done
+          echo "::error::10 分待っても公開中のデータが更新されません（最後の更新: ${at:-不明}）。Vercel のビルドログを確認してください"
+          exit 1

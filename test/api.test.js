@@ -188,20 +188,3 @@ test('時刻で変わる応答は CDN だけで短く覚える', async () => {
   const res = await worker.fetch(new Request('https://x/api/vehicles?at=2026-12-04T08:03'), env);
   assert.equal(res.headers.get('cache-control'), 'public, max-age=0, s-maxage=30');
 });
-
-test('refresh は合言葉が合うときだけ再デプロイを始める', async () => {
-  const calls = [];
-  const orig = globalThis.fetch;
-  globalThis.fetch = async (u) => { calls.push(u); return new Response('{}'); };
-  try {
-    const e = { ...env, CRON_SECRET: 's', DEPLOY_HOOK_URL: 'https://hook.example/x' };
-    const call = (h, en = e) => worker.fetch(new Request('https://x/api/refresh', { headers: h }), en);
-    assert.equal((await call({})).status, 401);
-    assert.equal((await call({ authorization: 'Bearer undefined' }, { ...env })).status, 401);
-    assert.equal(calls.length, 0);
-    const ok = await call({ authorization: 'Bearer s' });
-    assert.equal(ok.status, 200);
-    assert.equal(ok.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(calls, ['https://hook.example/x']);
-  } finally { globalThis.fetch = orig; }
-});

@@ -60,7 +60,7 @@
 ## しくみ
 
 ```
-Vercel の cron（毎日 3 時台 JST）→ /api/refresh → Deploy Hook で再デプロイ
+GitHub Actions（毎日 3 時台 JST）→ main に空のコミット → Vercel が再デプロイ
 ビルド（vercel.json の buildCommand）
   テスト → ODPT から GTFS を取得 → 前処理 → data/kv/ に 7 日分を作る
 Vercel（Hobby プラン、東京リージョン）
@@ -101,10 +101,10 @@ npm run dev                    # http://localhost:8790
 
 1. [developer.odpt.org](https://developer.odpt.org/) でユーザー登録し、アクセストークンを取得
 2. Vercel でこのリポジトリを Import し、環境変数 `ODPT_TOKEN` を入れてデプロイ（ほかの設定は `vercel.json` にある）
-3. 毎日の自動更新：Settings → Git → Deploy Hooks で `main` のフックを作り、環境変数に
-   `DEPLOY_HOOK_URL`（フックの URL）と `CRON_SECRET`（長いランダムな文字列）を入れて再デプロイ
+3. 毎日の自動更新は `.github/workflows/daily-update.yml` が行う（設定する値はない）。
+   公開 URL を変えたときは、このファイルの確認先も直す。更新できなければ GitHub の実行が失敗になる
 
-トークンとフックの URL は、コードやリポジトリに書かないでください（`.env`・`data/` は `.gitignore` 済み）。
+トークンは、コードやリポジトリに書かないでください（`.env`・`data/` は `.gitignore` 済み）。
 
 ## 無料枠の目安（2026-12-24 に公式ドキュメントで確認）
 
